@@ -22,9 +22,10 @@ const SyncService = {
 
         this.sincronizando = true;
         let subidos = 0;
+        let eliminadosRemotos = 0;
 
         try {
-            // 1. Subir registros pendientes desde SQLite hacia Supabase
+            // 1. Subir registros pendientes desde este dispositivo hacia Supabase
             const pendientes = await SqliteService.obtenerPendientesSync();
             for (const tarea of pendientes) {
                 if (tarea.syncStatus === 'pending_create') {
@@ -49,7 +50,7 @@ const SyncService = {
                 }
             }
 
-            // 2. Descargar registros creados o editados desde la Página Web
+            // 2. Descargar registros creados o editados desde otros dispositivos
             const remotas = await ApiService.consultarTareasRemotas();
             const locales = await SqliteService.obtenerTareasVisibles();
 
@@ -88,7 +89,22 @@ const SyncService = {
                 }
             }
 
-            await LoggerService.registrar('SYNC', 'Sincronización Completa', `${subidos} subidos, ${remotas.length} en nube`);
+            // 3. Eliminar localmente tareas que fueron borradas en otro dispositivo
+            const idsEnNube = new Set(remotas.map(r => String(r.id)));
+            for (const local of locales) {
+                if (local.syncStatus === 'synced' && local.remoteId && !idsEnNube.has(String(local.remoteId))) {
+                    NotificationService.cancelar(local.notificationId);
+                    await SqliteService.eliminarFisicamente(local.id);
+                    await LoggerService.registrar('SYNC', 'Eliminada en otro dispositivo', `Quitada: ${local.titulo}`);
+                    eliminadosRemotos++;
+                }
+            }
+
+            await LoggerService.registrar(
+                'SYNC',
+                'Sincronización Completa',
+                `${subidos} subidos, ${eliminadosRemotos} quitados, ${remotas.length} en nube`
+            );
             return { ok: true, mensaje: `Sincronizado con Supabase (${remotas.length} en línea)` };
         } catch (error) {
             await LoggerService.registrar('ERROR', 'Error Supabase REST', error.message);
